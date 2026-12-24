@@ -662,6 +662,9 @@ Describe 'Chooser' {
         $row = New-Row a openai-codex $true; $row.harness = 'claude'
         { ConvertFrom-ChooserReply -Text (ConvertTo-Reply @($row)) } | Should -Throw '*not usable*'
         { ConvertFrom-ChooserReply -Text (ConvertTo-Reply @((New-Row a openai-codex $false), (New-Row b openai-codex $true))) } | Should -Throw '*more than one pi account*'
+        foreach ($bad in '2026-11-13T12:00:00Z', 1798137222000) {
+            { ConvertFrom-ChooserReply -Text (ConvertTo-Reply @(New-Row a openai-codex $false 'full' $bad)) } | Should -Throw '*not usable*'
+        }
         $row = New-Row a openai-codex $true; $row.model = 'x --tools all'
         { ConvertFrom-ChooserReply -Text (ConvertTo-Reply @($row)) } | Should -Throw '*not usable*'
     }
@@ -708,10 +711,10 @@ Get-Content (Join-Path $PSScriptRoot "$name.json") -Raw
             Should -Invoke Invoke-StepBatch -ModuleName Review -Times 1 -Exactly -ParameterFilter { $Model -eq 'openai-codex/openai-codex-model' }
         }
 
-        It 'stops as a budget stop when no account is free' {
+        It 'stops when no account is free' {
             Set-Content (Join-Path $script:Home_ 'full.json') (ConvertTo-Reply @(New-Row gpt openai-codex $false 'week is full' (Get-Unix (Get-Date).AddDays(2))))
             $r = Invoke-Review @script:Args_
-            $r.Status | Should -Be 'budget'
+            $r.Status | Should -Be 'no-account'
             $r.Reason | Should -Match 'week is full'
             Should -Invoke Invoke-StepBatch -ModuleName Review -Times 0 -Exactly
         }

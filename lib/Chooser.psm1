@@ -27,6 +27,7 @@ function ConvertFrom-ChooserReply {
     $rows = @($Text | ConvertFrom-Json -ErrorAction Stop)
     foreach ($r in $rows) {
         if ($r.harness -ne 'pi' -or $r.free -isnot [bool] -or "$($r.provider)" -notmatch '^[\w.-]+$' -or "$($r.model)" -notmatch '^[\w.:/-]+$' -or
+            ($null -ne $r.resets_at -and (($r.resets_at -isnot [long] -and $r.resets_at -isnot [double]) -or $r.resets_at -lt 0 -or $r.resets_at -gt 1e11)) -or
             ($r.effort -and $r.effort -notin 'low', 'medium', 'high', 'xhigh', 'max')) { throw "the chooser printed a row that is not usable: $($r | ConvertTo-Json -Compress)" }
     }
     # pi has one login for each provider, so the kit could not start the account that the chooser means.

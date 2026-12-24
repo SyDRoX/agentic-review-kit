@@ -190,6 +190,7 @@ the level: low is small, medium is medium, and the higher levels are large. The 
 - The rules of the command replace `models`, `five_h_pause`, `week_stop`, `allocation` and `role_takeover`. `run` and `quiet` stay in force.
 - The kit asks again before each role. If the command fails, or prints a row that is not usable, the review stops. No other model is tried.
 - If the command fails before the refute pass, the findings are kept and the refute pass is skipped.
+- If the command permits no free account, `sweep` goes on with the next repository, because its rules can be different.
 - pi has one login for each provider. A reply with two pi accounts of one provider is an error.
 - `-Model` and `-RefuteModel` replace the selection of their role. For such a model, the kit uses its own limits.
 

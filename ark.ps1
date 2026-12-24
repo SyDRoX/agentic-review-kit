@@ -88,8 +88,12 @@ function Invoke-Init {
 function Invoke-Usage {
     $budget = Get-Budget
     if ($budget.chooser) {
-        $pick = Get-ChooserPick -Command $budget.chooser -Repo $Repo -Level medium
-        Write-Host "chooser: $($pick.Action) - $($pick.Reason)$(if ($pick.Action -eq 'go') { ", $($pick.Model) for a medium review of $Repo" })"
+        try {
+            $root = ([string] (Invoke-Git $Repo @('rev-parse', '--show-toplevel'))).Trim()
+            $pick = Get-ChooserPick -Command $budget.chooser -Repo $root -Level medium
+            Write-Host "chooser: $($pick.Action) - $($pick.Reason)$(if ($pick.Action -eq 'go') { ", $($pick.Model) for a medium review of $root" })"
+        }
+        catch { Write-Host "chooser: $($_.Exception.Message)" }
     }
     $models = @(@($Model, $budget.models.finder, $budget.models.refute) | Where-Object { $_ } | Select-Object -Unique)
     $providers = @(@($models | ForEach-Object { Get-ProviderOf $_ }) + @('openai-codex') + @($budget.self_metered.Keys) | Where-Object { $_ } | Select-Object -Unique)
@@ -211,7 +215,7 @@ function Invoke-AuditRun {
         $files = @(Get-AuditFile -Root $root -ReviewProfile (Get-ReviewProfile -Root $root) -Paths $Paths -IncludeTests:$IncludeTests)
         if (-not $files.Count) { throw 'no source files match -Paths' }
         $r = Invoke-Audit @common -Files @($files.Path) -Name 'paths'
-        exit $(if ($r.Status -in 'done', 'nothing', 'dry-run') { 0 } elseif ($r.Status -eq 'budget') { 3 } else { 1 })
+        exit $(if ($r.Status -in 'done', 'nothing', 'dry-run') { 0 } elseif ($r.Status -in 'budget', 'no-account') { 3 } else { 1 })
     }
     if (-not $plan) { throw "no audit plan in $root; run 'ark audit-plan' first, or pass -Paths" }
 
@@ -237,7 +241,7 @@ function Invoke-AuditRun {
         Write-AuditPlan -Root $root -Plan $plan
 
         # A budget stop ends the run: the next chunk would hit the same wall. So do two failures in a row.
-        if ($r.Status -eq 'budget') { $code = 3; break }
+        if ($r.Status -in 'budget', 'no-account') { $code = 3; break }
         if ($fails -ge 2) { Write-Host 'audit: two chunks failed in a row, stopping'; $code = 1; break }
     }
     if (-not $DryRun) {
@@ -260,7 +264,7 @@ switch ($Command.ToLowerInvariant()) {
         $a = @{ Repo = $Repo; Level = $Level; NoRefute = $NoRefute; DryRun = $DryRun; Wait = $Wait; Full = $Full; Backend = ($Backend ? $Backend : 'pi') }
         foreach ($k in 'Base', 'Head', 'Model', 'RefuteModel') { $v = Get-Variable $k -ValueOnly; if ($v) { $a[$k] = $v } }
         $r = Invoke-Review @a
-        exit $(if ($r.Status -in 'done', 'nothing', 'dry-run') { 0 } elseif ($r.Status -eq 'budget') { 3 } else { 1 })
+        exit $(if ($r.Status -in 'done', 'nothing', 'dry-run') { 0 } elseif ($r.Status -in 'budget', 'no-account') { 3 } else { 1 })
     }
     'assess' {
         $a = @{ Repo = $Repo; Level = $Level; DryRun = $true; Full = $Full }

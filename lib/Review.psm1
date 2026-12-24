@@ -293,13 +293,14 @@ function Invoke-Pipeline {
         else { $gate = Wait-LimitGate -Provider (Get-ProviderOf $Model) -Budget $Budget -Run $run -RunStarted $RunStarted -Wait:$Wait -Log $Log }
         & $Log "budget: $($gate.Action) - $($gate.Reason)"
         # A spent allocation never comes back by waiting. The other role's model may take this role, inside its own allocation.
-        if ($gate.Kind -eq 'allocation' -and $Budget.role_takeover -and $RefuteModel -and (Get-ProviderOf $RefuteModel) -ne (Get-ProviderOf $Model)) {
+        if ($gate.Kind -eq 'allocation' -and $Budget.role_takeover -and -not $Budget.chooser -and $RefuteModel -and (Get-ProviderOf $RefuteModel) -ne (Get-ProviderOf $Model)) {
             $Model = $RefuteModel
             $notes.Add("finder ran on the refute model $Model (takeover: the finder provider's allocation is spent); no cross-model check")
             $gate = Wait-LimitGate -Provider (Get-ProviderOf $Model) -Budget $Budget -Run $run -RunStarted $RunStarted -Wait:$Wait -Log $Log
             & $Log "budget: takeover, finder on $Model - $($gate.Action) - $($gate.Reason)"
         }
-        if ($gate.Action -ne 'go') { & $fail 'budget' $gate.Reason; return }
+        # The chooser speaks for this repository only: a sweep can go on with the next one.
+        if ($gate.Action -ne 'go') { & $fail $(if ($gate.Kind -eq 'chooser') { 'no-account' } else { 'budget' }) $gate.Reason; return }
 
         $jobs = @($lv.Lenses | ForEach-Object { @{ Name = "finder-$_"; Prompt = (Format-FinderPrompt -Target $Target -Size $Size -ReviewProfile $ReviewProfile -Level $Lvl -Lens $_ -Mode $Mode) } })
         $passes = Invoke-StepBatch -Jobs $jobs -Target $Target -LogDirectory $logDir -Model $Model -Thinking $thinking -Run $run
@@ -347,7 +348,7 @@ function Invoke-Pipeline {
             & $Log "budget: refute on $RefuteModel - $($gate.Action) - $($gate.Reason)$same"
         }
         else { $gate = Wait-LimitGate -Provider (Get-ProviderOf $RefuteModel) -Budget $Budget -Run $run -RunStarted $RunStarted -Wait:$Wait -Log $Log }
-        if ($gate.Kind -eq 'allocation' -and $Budget.role_takeover -and $usePi -and $Model -and (Get-ProviderOf $RefuteModel) -ne (Get-ProviderOf $Model)) {
+        if ($gate.Kind -eq 'allocation' -and $Budget.role_takeover -and -not $Budget.chooser -and $usePi -and $Model -and (Get-ProviderOf $RefuteModel) -ne (Get-ProviderOf $Model)) {
             $RefuteModel = $Model
             $gate = Wait-LimitGate -Provider (Get-ProviderOf $RefuteModel) -Budget $Budget -Run $run -RunStarted $RunStarted -Wait:$Wait -Log $Log
             & $Log "budget: takeover, refute on $RefuteModel (same model as the finder) - $($gate.Action) - $($gate.Reason)"
