@@ -95,7 +95,8 @@ function Invoke-Usage {
     $providers = @(@($models | ForEach-Object { Get-ProviderOf $_ }) + @('openai-codex') + @($budget.self_metered.Keys) | Where-Object { $_ } | Select-Object -Unique)
     foreach ($p in $providers) { Write-Host (Format-UsageLine (Get-ProviderUsage -Provider $p -Budget $budget)) }
 
-    if (Get-CursorAuthPath) {
+    # With a chooser, the kit enforces neither the Cursor pool nor an allocation.
+    if (-not $budget.chooser -and (Get-CursorAuthPath)) {
         $applies = @($budget.cursor.applies_to | Where-Object { $_ })
         if ($providers -notcontains 'cursor' -and -not ($applies | Where-Object { $providers -contains $_ })) {
             Write-Host (Format-UsageLine (Get-ProviderUsage -Provider 'cursor' -Budget $budget))
@@ -104,7 +105,7 @@ function Invoke-Usage {
             else { 'cursor pool: reported only. It is the pool of the Cursor Agent login; set cursor.applies_to in budget.json to enforce it for another provider once you know they share it.' })
     }
 
-    foreach ($p in @($budget.allocation.Keys | Sort-Object)) {
+    foreach ($p in @($budget.allocation.Keys | Where-Object { -not $budget.chooser } | Sort-Object)) {
         Write-Host "${p}: $(Format-Allocation (Get-AllocationStatus -Provider $p -Budget $budget -Usage (Get-ProviderUsage -Provider $p -Budget $budget) -ReadOnly))"
     }
 

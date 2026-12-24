@@ -288,7 +288,7 @@ function Invoke-Pipeline {
     if ($usePi) {
         if ($Budget.chooser -and -not $Model) {
             $gate = Wait-ChooserGate @byChooser
-            if ($gate.Action -eq 'go') { $Model = $gate.Model; $thinking = $gate.Thinking }
+            if ($gate.Action -eq 'go') { $Model = $gate.Model; if ($gate.Thinking) { $thinking = $gate.Thinking } }
         }
         else { $gate = Wait-LimitGate -Provider (Get-ProviderOf $Model) -Budget $Budget -Run $run -RunStarted $RunStarted -Wait:$Wait -Log $Log }
         & $Log "budget: $($gate.Action) - $($gate.Reason)"
@@ -340,7 +340,8 @@ function Invoke-Pipeline {
     elseif ($merged.Findings.Count) {
         if ($Budget.chooser -and -not $RefuteModel) {
             $finder = if ($usePi) { Get-ProviderOf $Model } else { $null }
-            $gate = Wait-ChooserGate @byChooser -Builder $finder
+            # The finder passes are paid for, so a chooser that fails now must not lose them.
+            $gate = try { Wait-ChooserGate @byChooser -Builder $finder } catch { [pscustomobject]@{ Action = 'stop'; Reason = $_.Exception.Message } }
             if ($gate.Action -eq 'go') { $RefuteModel = $gate.Model }
             $same = if ($finder -and $finder -eq (Get-ProviderOf $RefuteModel)) { '; no other permitted provider is free, so finder and refute use the same one' } else { '' }
             & $Log "budget: refute on $RefuteModel - $($gate.Action) - $($gate.Reason)$same"

@@ -661,6 +661,7 @@ Describe 'Chooser' {
         { ConvertFrom-ChooserReply -Text '' } | Should -Throw '*no JSON array*'
         $row = New-Row a openai-codex $true; $row.harness = 'claude'
         { ConvertFrom-ChooserReply -Text (ConvertTo-Reply @($row)) } | Should -Throw '*not usable*'
+        { ConvertFrom-ChooserReply -Text (ConvertTo-Reply @((New-Row a openai-codex $false), (New-Row b openai-codex $true))) } | Should -Throw '*more than one pi account*'
         $row = New-Row a openai-codex $true; $row.model = 'x --tools all'
         { ConvertFrom-ChooserReply -Text (ConvertTo-Reply @($row)) } | Should -Throw '*not usable*'
     }
@@ -719,6 +720,28 @@ Get-Content (Join-Path $PSScriptRoot "$name.json") -Raw
             Set-Content (Join-Path $script:Home_ 'broken') ''
             { Invoke-Review @script:Args_ } | Should -Throw '*exit code 2*no rules*'
             Should -Invoke Invoke-StepBatch -ModuleName Review -Times 0 -Exactly
+        }
+
+        It 'keeps the findings when the chooser fails before the refute pass' {
+            Mock Invoke-StepBatch -ModuleName Review {
+                Set-Content (Join-Path $env:ARK_HOME 'broken') ''
+                return , @([pscustomobject]@{ Name = $Jobs[0].Name; Text = '[{"path":"b.ts","line":1,"severity":"medium","summary":"s","failure":"f"}]'; Tokens = 1; Usd = 0; Seconds = 1; Error = $null; LimitHit = $false })
+            }
+            $r = Invoke-Review @script:Args_
+            $r.Status | Should -Be 'done'
+            $r.Findings | Should -Be 1
+            Get-Content $r.File -Raw | Should -Match 'Refute: skipped.*the chooser failed'
+            Should -Invoke Invoke-StepBatch -ModuleName Review -Times 1 -Exactly
+        }
+
+        It 'keeps the level effort for a row without effort, and accepts a script without exit' {
+            $row = New-Row gpt openai-codex $true; $row.effort = $null
+            $script = Join-Path $script:Home_ 'plain.ps1'
+            Set-Content (Join-Path $script:Home_ 'plain.json') (ConvertTo-Reply @($row))
+            Set-Content $script 'Get-Content (Join-Path $PSScriptRoot "plain.json") -Raw'
+            $script:Budget.chooser = @($script)
+            $null = Invoke-Review @script:Args_ -Level low
+            Should -Invoke Invoke-StepBatch -ModuleName Review -Times 1 -Exactly -ParameterFilter { $Jobs[0].Name -like 'finder*' -and $Thinking -eq 'low' }
         }
 
         It 'keeps the run caps of the kit' {

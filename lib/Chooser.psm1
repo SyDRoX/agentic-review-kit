@@ -29,6 +29,9 @@ function ConvertFrom-ChooserReply {
         if ($r.harness -ne 'pi' -or $r.free -isnot [bool] -or "$($r.provider)" -notmatch '^[\w.-]+$' -or "$($r.model)" -notmatch '^[\w.:/-]+$' -or
             ($r.effort -and $r.effort -notin 'low', 'medium', 'high', 'xhigh', 'max')) { throw "the chooser printed a row that is not usable: $($r | ConvertTo-Json -Compress)" }
     }
+    # pi has one login for each provider, so the kit could not start the account that the chooser means.
+    $twice = @($rows | Group-Object { $_.provider } | Where-Object Count -gt 1)
+    if ($twice) { throw "the chooser printed more than one pi account of $($twice[0].Name); the kit cannot select a login" }
     $decide = { param($action, $reason, $until, $row)
         [pscustomobject]@{ Action = $action; Reason = $reason; WaitUntil = $until; Kind = 'chooser'
             Account = $row.account; Model = $(if ($row) { "$($row.provider)/$($row.model)" }); Thinking = $row.effort } }
@@ -56,6 +59,7 @@ function Get-ChooserPick {
     $a = @($Command | Select-Object -Skip 1) + @('--repo', $Repo, '--size', (Get-ChooserSize $Level), '--harness', 'pi')
     if ($Builder) { $a += @('--builder', $Builder) }
     $file = $Command[0]
+    $global:LASTEXITCODE = 0  # a PowerShell script without `exit` does not set it
     $all = @(& $file @a 2>&1)
     $code = $LASTEXITCODE
     $err = @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }) -join ' '
