@@ -10,6 +10,7 @@ Budget-aware code review run through a headless agent harness. PowerShell 7, tes
 | `lib/Scope.psm1` | What is reviewed, how large it is, which level it gets. Pure except for `git`. |
 | `lib/Harness.psm1` | Starts one headless agent step and reads its event stream. The only harness-specific code. |
 | `lib/Limits.psm1` | Budget file, provider usage, ledger, the gate decision. |
+| `lib/Chooser.psm1` | Asks an external command for the permitted accounts and models. |
 | `lib/Review.psm1` | The review itself: prompts, finder passes, findings file, refute. |
 | `lib/Audit.psm1` | Current-code audit scope: file list, folder chunks, the plan file. |
 | `lib/Findings.psm1` | Reads and rewrites a findings file. |

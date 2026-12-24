@@ -57,7 +57,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-foreach ($m in 'Scope', 'Harness', 'Limits', 'Findings', 'Rabbit', 'Audit', 'Review') { Import-Module (Join-Path $PSScriptRoot "lib/$m.psm1") -Force }
+foreach ($m in 'Scope', 'Harness', 'Limits', 'Chooser', 'Findings', 'Rabbit', 'Audit', 'Review') { Import-Module (Join-Path $PSScriptRoot "lib/$m.psm1") -Force }
 
 function Get-RepoType([string] $Root) {
     if (Test-Path -LiteralPath (Join-Path $Root 'ProjectSettings/ProjectVersion.txt')) { return 'unity' }
@@ -87,11 +87,20 @@ function Invoke-Init {
 
 function Invoke-Usage {
     $budget = Get-Budget
+    if ($budget.chooser) {
+        try {
+            $root = ([string] (Invoke-Git $Repo @('rev-parse', '--show-toplevel'))).Trim()
+            $pick = Get-ChooserPick -Command $budget.chooser -Repo $root -Level medium
+            Write-Host "chooser: $($pick.Action) - $($pick.Reason)$(if ($pick.Action -eq 'go') { ", $($pick.Model) for a medium review of $root" })"
+        }
+        catch { Write-Host "chooser: $($_.Exception.Message)" }
+    }
     $models = @(@($Model, $budget.models.finder, $budget.models.refute) | Where-Object { $_ } | Select-Object -Unique)
     $providers = @(@($models | ForEach-Object { Get-ProviderOf $_ }) + @('openai-codex') + @($budget.self_metered.Keys) | Where-Object { $_ } | Select-Object -Unique)
     foreach ($p in $providers) { Write-Host (Format-UsageLine (Get-ProviderUsage -Provider $p -Budget $budget)) }
 
-    if (Get-CursorAuthPath) {
+    # With a chooser, the kit enforces neither the Cursor pool nor an allocation.
+    if (-not $budget.chooser -and (Get-CursorAuthPath)) {
         $applies = @($budget.cursor.applies_to | Where-Object { $_ })
         if ($providers -notcontains 'cursor' -and -not ($applies | Where-Object { $providers -contains $_ })) {
             Write-Host (Format-UsageLine (Get-ProviderUsage -Provider 'cursor' -Budget $budget))
@@ -100,7 +109,7 @@ function Invoke-Usage {
             else { 'cursor pool: reported only. It is the pool of the Cursor Agent login; set cursor.applies_to in budget.json to enforce it for another provider once you know they share it.' })
     }
 
-    foreach ($p in @($budget.allocation.Keys | Sort-Object)) {
+    foreach ($p in @($budget.allocation.Keys | Where-Object { -not $budget.chooser } | Sort-Object)) {
         Write-Host "${p}: $(Format-Allocation (Get-AllocationStatus -Provider $p -Budget $budget -Usage (Get-ProviderUsage -Provider $p -Budget $budget) -ReadOnly))"
     }
 
@@ -108,6 +117,7 @@ function Invoke-Usage {
     Write-Host "coderabbit: $($rabbit.Reason)"
     $week = Get-LedgerSpend -Since (Get-Date).AddDays(-7)
     Write-Host ('kit ledger, last 7 days: {0} steps, {1} tokens, {2:N2} USD (API-equivalent)' -f $week.Steps, $week.Tokens, $week.Usd)
+    if ($budget.chooser) { Write-Host 'budget: the chooser sets the plan limits; the run caps below stay in force' }
     Write-Host ('budget: pause at 5h {0:P0}, stop at week {1:P0}; run caps: usd={2} tokens={3} minutes={4}' -f $budget.five_h_pause, $budget.week_stop,
         ($budget.run.max_usd ?? 'none'), ($budget.run.max_tokens ?? 'none'), ($budget.run.max_minutes ?? 'none'))
     Write-Host "budget file: $(Join-Path (Get-KitHome) 'budget.json')$(if (-not (Test-Path (Join-Path (Get-KitHome) 'budget.json'))) { ' (not present; defaults in use)' })"
@@ -205,7 +215,7 @@ function Invoke-AuditRun {
         $files = @(Get-AuditFile -Root $root -ReviewProfile (Get-ReviewProfile -Root $root) -Paths $Paths -IncludeTests:$IncludeTests)
         if (-not $files.Count) { throw 'no source files match -Paths' }
         $r = Invoke-Audit @common -Files @($files.Path) -Name 'paths'
-        exit $(if ($r.Status -in 'done', 'nothing', 'dry-run') { 0 } elseif ($r.Status -eq 'budget') { 3 } else { 1 })
+        exit $(if ($r.Status -in 'done', 'nothing', 'dry-run') { 0 } elseif ($r.Status -in 'budget', 'no-account') { 3 } else { 1 })
     }
     if (-not $plan) { throw "no audit plan in $root; run 'ark audit-plan' first, or pass -Paths" }
 
@@ -231,7 +241,7 @@ function Invoke-AuditRun {
         Write-AuditPlan -Root $root -Plan $plan
 
         # A budget stop ends the run: the next chunk would hit the same wall. So do two failures in a row.
-        if ($r.Status -eq 'budget') { $code = 3; break }
+        if ($r.Status -in 'budget', 'no-account') { $code = 3; break }
         if ($fails -ge 2) { Write-Host 'audit: two chunks failed in a row, stopping'; $code = 1; break }
     }
     if (-not $DryRun) {
@@ -254,7 +264,7 @@ switch ($Command.ToLowerInvariant()) {
         $a = @{ Repo = $Repo; Level = $Level; NoRefute = $NoRefute; DryRun = $DryRun; Wait = $Wait; Full = $Full; Backend = ($Backend ? $Backend : 'pi') }
         foreach ($k in 'Base', 'Head', 'Model', 'RefuteModel') { $v = Get-Variable $k -ValueOnly; if ($v) { $a[$k] = $v } }
         $r = Invoke-Review @a
-        exit $(if ($r.Status -in 'done', 'nothing', 'dry-run') { 0 } elseif ($r.Status -eq 'budget') { 3 } else { 1 })
+        exit $(if ($r.Status -in 'done', 'nothing', 'dry-run') { 0 } elseif ($r.Status -in 'budget', 'no-account') { 3 } else { 1 })
     }
     'assess' {
         $a = @{ Repo = $Repo; Level = $Level; DryRun = $true; Full = $Full }

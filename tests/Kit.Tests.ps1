@@ -2,7 +2,7 @@
 
 BeforeAll {
     $script:Kit = Split-Path $PSScriptRoot -Parent
-    foreach ($m in 'Scope', 'Harness', 'Limits', 'Findings', 'Rabbit', 'Review') { Import-Module (Join-Path $script:Kit "lib/$m.psm1") -Force }
+    foreach ($m in 'Scope', 'Harness', 'Limits', 'Chooser', 'Findings', 'Rabbit', 'Review') { Import-Module (Join-Path $script:Kit "lib/$m.psm1") -Force }
 
     function New-TestRepo {
         $dir = Join-Path ([IO.Path]::GetTempPath()) ("ark-test-" + [guid]::NewGuid().ToString('N'))
@@ -425,7 +425,8 @@ Describe 'Limits: budget file, ledger and Codex reply' {
         $b = Get-Budget
         $b.five_h_pause | Should -Be 0.8
         $b.week_stop | Should -Be 0.7
-        $b.self_metered.xai.week_usd | Should -Be 25.0
+        $b.self_metered.Count | Should -Be 0
+        $b.chooser.Count | Should -Be 0
     }
 
     It 'overlays a partial file on the defaults' {
@@ -437,7 +438,6 @@ Describe 'Limits: budget file, ledger and Codex reply' {
         $b.run.max_minutes | Should -BeNullOrEmpty
         $b.models.finder | Should -Be 'openai-codex/x'
         $b.self_metered.xai.week_usd | Should -Be 10
-        $b.self_metered.xai.five_h_usd | Should -Be 5.0
     }
 
     It 'reads an empty quiet list from the file as no window' {
@@ -620,6 +620,150 @@ Describe 'Review: prompts' {
             $j = Get-Content (Join-Path $script:Kit "profiles/$t.json") -Raw | ConvertFrom-Json
             $j.type | Should -Be $t
             (Get-Content (Join-Path $script:Kit "profiles/$t.md") -Raw).Trim() | Should -Not -BeNullOrEmpty
+        }
+    }
+}
+
+Describe 'Chooser' {
+    BeforeAll {
+        $script:Now = [datetime] '2026-11-13T12:00:00'
+        function New-Row($account, $provider, $free, $reason = '', $reset = $null) {
+            [ordered]@{ account = $account; harness = 'pi'; provider = $provider; model = "$provider-model"; effort = 'high'; free = $free; reason = $reason; resets_at = $reset }
+        }
+        function ConvertTo-Reply($rows) { return (ConvertTo-Json @($rows) -Depth 4) }
+        function Get-Unix([datetime] $at) { return [DateTimeOffset]::new($at).ToUnixTimeSeconds() }
+    }
+
+    It 'takes the first free account' {
+        $d = ConvertFrom-ChooserReply -Now $script:Now -Text (ConvertTo-Reply @((New-Row a openai-codex $false 'full'), (New-Row b anthropic $true)))
+        $d.Action | Should -Be 'go'
+        $d.Model | Should -Be 'anthropic/anthropic-model'
+        $d.Thinking | Should -Be 'high'
+    }
+
+    It 'stops when no account is permitted' {
+        (ConvertFrom-ChooserReply -Text '[]').Action | Should -Be 'stop'
+    }
+
+    It 'waits for the first reset inside the 5-hour window and names each reason' {
+        $rows = @((New-Row a openai-codex $false 'a is full' (Get-Unix $script:Now.AddHours(3))), (New-Row b anthropic $false 'b is full' (Get-Unix $script:Now.AddHours(1))))
+        $d = ConvertFrom-ChooserReply -Now $script:Now -Text (ConvertTo-Reply $rows)
+        $d.Action | Should -Be 'wait'
+        $d.WaitUntil | Should -Be $script:Now.AddMinutes(62)
+        $d.Reason | Should -Be 'a: a is full; b: b is full'
+    }
+
+    It 'stops at a weekly limit' {
+        (ConvertFrom-ChooserReply -Now $script:Now -Text (ConvertTo-Reply @(New-Row a openai-codex $false 'week' (Get-Unix $script:Now.AddDays(2))))).Action | Should -Be 'stop'
+    }
+
+    It 'refuses a reply that does not fit' {
+        { ConvertFrom-ChooserReply -Text '' } | Should -Throw '*no JSON array*'
+        $row = New-Row a openai-codex $true; $row.harness = 'claude'
+        { ConvertFrom-ChooserReply -Text (ConvertTo-Reply @($row)) } | Should -Throw '*not usable*'
+        { ConvertFrom-ChooserReply -Text (ConvertTo-Reply @((New-Row a openai-codex $false), (New-Row b openai-codex $true))) } | Should -Throw '*more than one pi account*'
+        foreach ($bad in '2026-11-13T12:00:00Z', 1798137222000) {
+            { ConvertFrom-ChooserReply -Text (ConvertTo-Reply @(New-Row a openai-codex $false 'full' $bad)) } | Should -Throw '*not usable*'
+        }
+        $row = New-Row a openai-codex $true; $row.model = 'x --tools all'
+        { ConvertFrom-ChooserReply -Text (ConvertTo-Reply @($row)) } | Should -Throw '*not usable*'
+    }
+
+    Context 'in a review' {
+        BeforeEach {
+            $script:Home_ = Join-Path ([IO.Path]::GetTempPath()) ("ark-home-" + [guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory $script:Home_
+            $env:ARK_HOME = $script:Home_
+            $script:Repo = New-TestRepo
+            $null = Add-TestCommit $script:Repo 'b.ts' 'export const b = 2;'
+            # The fake chooser prints full.json if it exists, else the account of the other provider than the builder.
+            $fake = Join-Path $script:Home_ 'chooser.ps1'
+            Set-Content (Join-Path $script:Home_ 'openai.json') (ConvertTo-Reply @(New-Row gpt openai-codex $true))
+            Set-Content (Join-Path $script:Home_ 'claude.json') (ConvertTo-Reply @(New-Row claude anthropic $true))
+            Set-Content $fake @'
+Add-Content (Join-Path $PSScriptRoot 'calls.txt') ($args -join ' ')
+if (Test-Path (Join-Path $PSScriptRoot 'broken')) { [Console]::Error.WriteLine('no rules'); exit 2 }
+$name = if (Test-Path (Join-Path $PSScriptRoot 'full.json')) { 'full' } elseif ($args -contains 'openai-codex') { 'claude' } else { 'openai' }
+Get-Content (Join-Path $PSScriptRoot "$name.json") -Raw
+'@
+            $script:Budget = Get-Budget
+            $script:Budget.chooser = @('pwsh', '-NoProfile', '-File', $fake)
+            $script:Args_ = @{ Repo = $script:Repo; Base = 'HEAD~1'; Budget = $script:Budget; Log = { param($m) } }
+            Mock Get-ProviderUsage -ModuleName Limits { [pscustomobject]@{ Known = $false; Provider = 'x'; Source = 'ledger' } }
+            Mock Invoke-StepBatch -ModuleName Review {
+                $text = if ($Jobs[0].Name -like 'finder*') { '[{"path":"b.ts","line":1,"severity":"medium","summary":"s","failure":"f"}]' } else { '{"id":1,"verdict":"CONFIRMED","note":"n"}' }
+                return , @($Jobs | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Text = $text; Tokens = 1; Usd = 0; Seconds = 1; Error = $null; LimitHit = $false } })
+            }
+        }
+        AfterEach { Remove-Item Env:ARK_HOME; Remove-Item $script:Home_, $script:Repo -Recurse -Force -ErrorAction SilentlyContinue }
+
+        It 'runs finder and refute on different providers with the effort of the chooser' {
+            $r = Invoke-Review @script:Args_
+            $r.Status | Should -Be 'done'
+            $r.Confirmed | Should -Be 1
+            Should -Invoke Invoke-StepBatch -ModuleName Review -Times 1 -Exactly -ParameterFilter { $Model -eq 'openai-codex/openai-codex-model' -and $Thinking -eq 'high' }
+            Should -Invoke Invoke-StepBatch -ModuleName Review -Times 1 -Exactly -ParameterFilter { $Model -eq 'anthropic/anthropic-model' -and $Jobs[0].Name -like 'refute*' }
+            Get-Content (Join-Path $script:Home_ 'calls.txt') | Select-Object -First 1 | Should -Match '--repo .+ --size (small|medium|large) --harness pi$'
+        }
+
+        It 'does the same in an audit' {
+            (Invoke-Audit -Repo $script:Repo -Files 'b.ts' -Budget $script:Budget -Log { param($m) }).Status | Should -Be 'done'
+            Should -Invoke Invoke-StepBatch -ModuleName Review -Times 1 -Exactly -ParameterFilter { $Model -eq 'openai-codex/openai-codex-model' }
+        }
+
+        It 'stops when no account is free' {
+            Set-Content (Join-Path $script:Home_ 'full.json') (ConvertTo-Reply @(New-Row gpt openai-codex $false 'week is full' (Get-Unix (Get-Date).AddDays(2))))
+            $r = Invoke-Review @script:Args_
+            $r.Status | Should -Be 'no-account'
+            $r.Reason | Should -Match 'week is full'
+            Should -Invoke Invoke-StepBatch -ModuleName Review -Times 0 -Exactly
+        }
+
+        It 'stops when the chooser fails' {
+            Set-Content (Join-Path $script:Home_ 'broken') ''
+            { Invoke-Review @script:Args_ } | Should -Throw '*exit code 2*no rules*'
+            Should -Invoke Invoke-StepBatch -ModuleName Review -Times 0 -Exactly
+        }
+
+        It 'keeps the findings when the chooser fails before the refute pass' {
+            Mock Invoke-StepBatch -ModuleName Review {
+                Set-Content (Join-Path $env:ARK_HOME 'broken') ''
+                return , @([pscustomobject]@{ Name = $Jobs[0].Name; Text = '[{"path":"b.ts","line":1,"severity":"medium","summary":"s","failure":"f"}]'; Tokens = 1; Usd = 0; Seconds = 1; Error = $null; LimitHit = $false })
+            }
+            $r = Invoke-Review @script:Args_
+            $r.Status | Should -Be 'done'
+            $r.Findings | Should -Be 1
+            Get-Content $r.File -Raw | Should -Match 'Refute: skipped.*the chooser failed'
+            Should -Invoke Invoke-StepBatch -ModuleName Review -Times 1 -Exactly
+        }
+
+        It 'keeps the level effort for a row without effort, and accepts a script without exit' {
+            $row = New-Row gpt openai-codex $true; $row.effort = $null
+            $script = Join-Path $script:Home_ 'plain.ps1'
+            Set-Content (Join-Path $script:Home_ 'plain.json') (ConvertTo-Reply @($row))
+            Set-Content $script 'Get-Content (Join-Path $PSScriptRoot "plain.json") -Raw'
+            $script:Budget.chooser = @($script)
+            $null = Invoke-Review @script:Args_ -Level low
+            Should -Invoke Invoke-StepBatch -ModuleName Review -Times 1 -Exactly -ParameterFilter { $Jobs[0].Name -like 'finder*' -and $Thinking -eq 'low' }
+        }
+
+        It 'keeps the run caps of the kit' {
+            $script:Budget.run.max_minutes = 5
+            (Invoke-Review @script:Args_ -RunStarted (Get-Date).AddMinutes(-6)).Reason | Should -Match 'run time spent'
+        }
+
+        It 'lets -Model replace the finder, and asks for another provider for the refute pass' {
+            $null = Invoke-Review @script:Args_ -Model 'openai-codex/own'
+            Should -Invoke Invoke-StepBatch -ModuleName Review -Times 1 -Exactly -ParameterFilter { $Model -eq 'openai-codex/own' }
+            Should -Invoke Invoke-StepBatch -ModuleName Review -Times 1 -Exactly -ParameterFilter { $Model -eq 'anthropic/anthropic-model' }
+        }
+
+        It 'uses the models of budget.json without a chooser' {
+            $script:Budget.chooser = @(); $script:Budget.models.finder = 'openai-codex/f'; $script:Budget.models.refute = 'anthropic/r'
+            $null = Invoke-Review @script:Args_
+            Should -Invoke Invoke-StepBatch -ModuleName Review -Times 1 -Exactly -ParameterFilter { $Model -eq 'openai-codex/f' }
+            Should -Invoke Invoke-StepBatch -ModuleName Review -Times 1 -Exactly -ParameterFilter { $Model -eq 'anthropic/r' }
+            Join-Path $script:Home_ 'calls.txt' | Should -Not -Exist
         }
     }
 }
