@@ -117,12 +117,13 @@ when it disagrees.
   "week_stop": 0.70,
   "quiet": [["2026-01-12T09:00:00", "2026-01-12T18:00:00"]],
   "run": { "max_usd": 3.0, "max_tokens": null, "max_minutes": 120 },
-  "self_metered": { "xai": { "five_h_usd": 5.0, "week_usd": 25.0 } },
-  "models": { "finder": "openai-codex/<model>", "refute": "xai/<model>", "thinking": null },
+  "self_metered": { "anthropic": { "five_h_usd": 5.0, "week_usd": 25.0 } },
+  "models": { "finder": "openai-codex/<model>", "refute": "anthropic/<model>", "thinking": null },
   "coderabbit": { "per_hour": 3 },
   "cursor": { "applies_to": [] },
-  "allocation": { "openai-codex": { "week_points": 30 }, "xai": { "usd": 20.0 } },
-  "role_takeover": false
+  "allocation": { "openai-codex": { "week_points": 30 }, "anthropic": { "usd": 20.0 } },
+  "role_takeover": false,
+  "chooser": []
 }
 ```
 
@@ -134,16 +135,16 @@ when it disagrees.
 | `run` | Caps for one `review` or one whole `sweep`. |
 | `self_metered` | Spend caps, per provider, for providers that report no quota. |
 | `models` | Default finder and refute models, as pi model ids. Unset: pi's default model. |
-| `cursor.applies_to` | Providers whose quota is the Cursor subscription pool, for example `["xai"]`. Empty: the pool is reported, not enforced. |
+| `cursor.applies_to` | Providers whose quota is the Cursor subscription pool, for example `["anthropic"]`. Empty: the pool is reported, not enforced. |
 | `allocation` | Per provider, the total the kit may spend from the first gated step on: `week_points` (percentage points of the weekly allowance) or `usd` (ledger spend). See below. |
 | `role_takeover` | `true`: when one role's provider has spent its allocation, the other role's model does both roles, inside its own allocation. |
+| `chooser` | A command that selects the accounts and models, as a list: the program and its arguments. Empty: the kit uses `models` and its own limits. See below. |
 
 How each provider is read:
 
 | Provider (pi id) | Signal | Source |
 |---|---|---|
 | `openai-codex` (ChatGPT plan) | 5-hour and weekly percent used, with reset times | the plan's own usage endpoint, with pi's token |
-| `xai` (SuperGrok, X Premium) | none found: the API reports only per-minute request and token limits | the kit's ledger against `self_metered` caps |
 | `cursor` (Cursor Agent CLI login) | percent used of one billing period, with its reset time; no 5-hour window | the usage call the CLI itself makes, with the CLI's token |
 | anything else | none | the kit's ledger; add a `self_metered` entry to cap it |
 
@@ -174,6 +175,21 @@ the first gated step. With `"week_points": 30` and a plan at 31% then, the kit m
   raises the limit and keeps the count.
 
 `~/.agentic-review-kit/ledger.jsonl` holds one line per step. Create `~/.agentic-review-kit/STOP` to end a waiting run.
+
+### Chooser
+
+If another tool already has rules for your accounts, such as an agent dispatcher, name its command in `chooser`. The kit adds
+`--repo <root> --size <small|medium|large> --harness pi` and, for the refute pass, `--builder <provider of the finder>`. The size comes from
+the level: low is small, medium is medium, and the higher levels are large. The command prints a JSON array, the best account first:
+
+```json
+[{ "account": "main", "harness": "pi", "provider": "openai-codex", "model": "<model>", "effort": "medium", "free": true, "reason": "", "resets_at": null }]
+```
+
+- The kit uses the first row with `"free": true`. If no row is free, the run waits for `resets_at` (`-Wait`, `audit`, `sweep`) or stops with exit code 3.
+- The rules of the command replace `models`, `five_h_pause`, `week_stop`, `allocation` and `role_takeover`. `run` and `quiet` stay in force.
+- The kit asks again before each role. If the command fails, or prints a row that is not usable, the review stops. No other model is tried.
+- `-Model` and `-RefuteModel` replace the selection of their role. For such a model, the kit uses its own limits.
 
 ### Unattended runs
 
@@ -218,7 +234,7 @@ Commit `.review-kit/profile.*`. The `runs/` folder is ignored.
 Head: 4f2a9c1e...
 Merge-base: 81d03b77...
 Level: medium
-Refute: 1 refuted, 1 confirmed, 0 unclear (xai/<model>)
+Refute: 1 refuted, 1 confirmed, 0 unclear (anthropic/<model>)
 
 ## F1 src/scores.ts:42
 Severity: medium

@@ -57,7 +57,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-foreach ($m in 'Scope', 'Harness', 'Limits', 'Findings', 'Rabbit', 'Audit', 'Review') { Import-Module (Join-Path $PSScriptRoot "lib/$m.psm1") -Force }
+foreach ($m in 'Scope', 'Harness', 'Limits', 'Chooser', 'Findings', 'Rabbit', 'Audit', 'Review') { Import-Module (Join-Path $PSScriptRoot "lib/$m.psm1") -Force }
 
 function Get-RepoType([string] $Root) {
     if (Test-Path -LiteralPath (Join-Path $Root 'ProjectSettings/ProjectVersion.txt')) { return 'unity' }
@@ -87,6 +87,10 @@ function Invoke-Init {
 
 function Invoke-Usage {
     $budget = Get-Budget
+    if ($budget.chooser) {
+        $pick = Get-ChooserPick -Command $budget.chooser -Repo $Repo -Level medium
+        Write-Host "chooser: $($pick.Action) - $($pick.Reason)$(if ($pick.Action -eq 'go') { ", $($pick.Model) for a medium review of $Repo" })"
+    }
     $models = @(@($Model, $budget.models.finder, $budget.models.refute) | Where-Object { $_ } | Select-Object -Unique)
     $providers = @(@($models | ForEach-Object { Get-ProviderOf $_ }) + @('openai-codex') + @($budget.self_metered.Keys) | Where-Object { $_ } | Select-Object -Unique)
     foreach ($p in $providers) { Write-Host (Format-UsageLine (Get-ProviderUsage -Provider $p -Budget $budget)) }
@@ -108,6 +112,7 @@ function Invoke-Usage {
     Write-Host "coderabbit: $($rabbit.Reason)"
     $week = Get-LedgerSpend -Since (Get-Date).AddDays(-7)
     Write-Host ('kit ledger, last 7 days: {0} steps, {1} tokens, {2:N2} USD (API-equivalent)' -f $week.Steps, $week.Tokens, $week.Usd)
+    if ($budget.chooser) { Write-Host 'budget: the chooser sets the plan limits; the run caps below stay in force' }
     Write-Host ('budget: pause at 5h {0:P0}, stop at week {1:P0}; run caps: usd={2} tokens={3} minutes={4}' -f $budget.five_h_pause, $budget.week_stop,
         ($budget.run.max_usd ?? 'none'), ($budget.run.max_tokens ?? 'none'), ($budget.run.max_minutes ?? 'none'))
     Write-Host "budget file: $(Join-Path (Get-KitHome) 'budget.json')$(if (-not (Test-Path (Join-Path (Get-KitHome) 'budget.json'))) { ' (not present; defaults in use)' })"

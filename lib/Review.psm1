@@ -5,6 +5,7 @@
 Import-Module (Join-Path $PSScriptRoot 'Scope.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Harness.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Limits.psm1')
+Import-Module (Join-Path $PSScriptRoot 'Chooser.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Findings.psm1')
 Import-Module (Join-Path $PSScriptRoot 'Rabbit.psm1')
 
@@ -282,8 +283,14 @@ function Invoke-Pipeline {
     $all = [System.Collections.Generic.List[object]]::new()
     $inScope = @($Size.Files | ForEach-Object { $_.Path })
 
+    $byChooser = @{ Budget = $Budget; Repo = $root; Level = $Lvl; Run = $run; RunStarted = $RunStarted; Wait = $Wait; Log = $Log }
+
     if ($usePi) {
-        $gate = Wait-LimitGate -Provider (Get-ProviderOf $Model) -Budget $Budget -Run $run -RunStarted $RunStarted -Wait:$Wait -Log $Log
+        if ($Budget.chooser -and -not $Model) {
+            $gate = Wait-ChooserGate @byChooser
+            if ($gate.Action -eq 'go') { $Model = $gate.Model; $thinking = $gate.Thinking }
+        }
+        else { $gate = Wait-LimitGate -Provider (Get-ProviderOf $Model) -Budget $Budget -Run $run -RunStarted $RunStarted -Wait:$Wait -Log $Log }
         & $Log "budget: $($gate.Action) - $($gate.Reason)"
         # A spent allocation never comes back by waiting. The other role's model may take this role, inside its own allocation.
         if ($gate.Kind -eq 'allocation' -and $Budget.role_takeover -and $RefuteModel -and (Get-ProviderOf $RefuteModel) -ne (Get-ProviderOf $Model)) {
@@ -331,7 +338,14 @@ function Invoke-Pipeline {
 
     if ($NoRefute) { & $Log (Set-RefuteSkipped -Path $file -Reason '--no-refute') }
     elseif ($merged.Findings.Count) {
-        $gate = Wait-LimitGate -Provider (Get-ProviderOf $RefuteModel) -Budget $Budget -Run $run -RunStarted $RunStarted -Wait:$Wait -Log $Log
+        if ($Budget.chooser -and -not $RefuteModel) {
+            $finder = if ($usePi) { Get-ProviderOf $Model } else { $null }
+            $gate = Wait-ChooserGate @byChooser -Builder $finder
+            if ($gate.Action -eq 'go') { $RefuteModel = $gate.Model }
+            $same = if ($finder -and $finder -eq (Get-ProviderOf $RefuteModel)) { '; no other permitted provider is free, so finder and refute use the same one' } else { '' }
+            & $Log "budget: refute on $RefuteModel - $($gate.Action) - $($gate.Reason)$same"
+        }
+        else { $gate = Wait-LimitGate -Provider (Get-ProviderOf $RefuteModel) -Budget $Budget -Run $run -RunStarted $RunStarted -Wait:$Wait -Log $Log }
         if ($gate.Kind -eq 'allocation' -and $Budget.role_takeover -and $usePi -and $Model -and (Get-ProviderOf $RefuteModel) -ne (Get-ProviderOf $Model)) {
             $RefuteModel = $Model
             $gate = Wait-LimitGate -Provider (Get-ProviderOf $RefuteModel) -Budget $Budget -Run $run -RunStarted $RunStarted -Wait:$Wait -Log $Log
@@ -381,8 +395,11 @@ function Invoke-Review {
     )
 
     if (-not $Budget) { $Budget = Get-Budget }
-    if (-not $Model) { $Model = $Budget.models.finder }
-    if (-not $RefuteModel) { $RefuteModel = if ($Budget.models.refute) { $Budget.models.refute } else { $Model } }
+    # With a chooser, an empty model means that the chooser selects it.
+    if (-not $Budget.chooser) {
+        if (-not $Model) { $Model = $Budget.models.finder }
+        if (-not $RefuteModel) { $RefuteModel = if ($Budget.models.refute) { $Budget.models.refute } else { $Model } }
+    }
 
     $root = ([string] (Invoke-Git $Repo @('rev-parse', '--show-toplevel'))).Trim()
     $profile_ = Get-ReviewProfile -Root $root
@@ -426,8 +443,9 @@ function Invoke-Review {
     $thinking = if ($Budget.models.thinking) { $Budget.models.thinking } else { $lv.Thinking }
     $usePi = $Backend -in 'pi', 'both'
     $useRabbit = $Backend -in 'coderabbit', 'both'
-    $plan = "Plan: level $lvl, $(if ($usePi) { "$($lv.Lenses.Count) finder pass(es) [$($lv.Lenses -join ', ')] on $(if ($Model) { $Model } else { 'pi default model' })" } else { 'no pi finder' })" +
-        "$(if ($useRabbit) { ', coderabbit' })$(if ($NoRefute) { ', no refute' } else { ", refute on $(if ($RefuteModel) { $RefuteModel } else { 'pi default model' })" })"
+    $planned = Get-PlannedModel -Model $Model -RefuteModel $RefuteModel -Budget $Budget -Repo $root -Level $lvl -NoFinder:(-not $usePi) -NoRefute:$NoRefute
+    $plan = "Plan: level $lvl, $(if ($usePi) { "$($lv.Lenses.Count) finder pass(es) [$($lv.Lenses -join ', ')] on $($planned.Finder)" } else { 'no pi finder' })" +
+        "$(if ($useRabbit) { ', coderabbit' })$(if ($NoRefute) { ', no refute' } else { ", refute on $($planned.Refute)" })"
     & $Log $plan
     if ($DryRun) { return & $finish 'dry-run' 'nothing was run' }
 
@@ -459,8 +477,11 @@ function Invoke-Audit {
     )
 
     if (-not $Budget) { $Budget = Get-Budget }
-    if (-not $Model) { $Model = $Budget.models.finder }
-    if (-not $RefuteModel) { $RefuteModel = if ($Budget.models.refute) { $Budget.models.refute } else { $Model } }
+    # With a chooser, an empty model means that the chooser selects it.
+    if (-not $Budget.chooser) {
+        if (-not $Model) { $Model = $Budget.models.finder }
+        if (-not $RefuteModel) { $RefuteModel = if ($Budget.models.refute) { $Budget.models.refute } else { $Model } }
+    }
 
     $root = ([string] (Invoke-Git $Repo @('rev-parse', '--show-toplevel'))).Trim()
     $profile_ = Get-ReviewProfile -Root $root
@@ -496,7 +517,8 @@ function Invoke-Audit {
 
     $lv = $script:Levels[$lvl]
     & $Log "Assessment: audit '$Name', $sizeLine, signals: $(if ($signals.Count) { $signals -join ', ' } else { 'none' }) -> $band"
-    & $Log "Plan: level $lvl, $($lv.Lenses.Count) finder pass(es) [$($lv.Lenses -join ', ')] on $(if ($Model) { $Model } else { 'pi default model' })$(if ($NoRefute) { ', no refute' } else { ", refute on $(if ($RefuteModel) { $RefuteModel } else { 'pi default model' })" })"
+    $planned = Get-PlannedModel -Model $Model -RefuteModel $RefuteModel -Budget $Budget -Repo $root -Level $lvl -NoRefute:$NoRefute
+    & $Log "Plan: level $lvl, $($lv.Lenses.Count) finder pass(es) [$($lv.Lenses -join ', ')] on $($planned.Finder)$(if ($NoRefute) { ', no refute' } else { ", refute on $($planned.Refute)" })"
     if ($DryRun) { return & $finish 'dry-run' 'nothing was run' }
 
     $target = [pscustomobject]@{

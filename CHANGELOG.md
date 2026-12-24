@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- `chooser` in budget.json: an external command selects the accounts and models of the finder and refute passes. Its rules replace `models`,
+  `five_h_pause`, `week_stop` and `allocation`. If the command fails, the review stops.
+- The default self-metered caps are removed. Set `self_metered` for a provider that reports no quota.
+
 ## 0.4.0
 
 - `allocation` in budget.json: a per-provider total the kit may spend, in percentage points of the weekly allowance or in ledger USD,

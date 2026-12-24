@@ -14,12 +14,13 @@ $script:Defaults = @{
     week_stop    = 0.70
     quiet        = @()
     run          = @{ max_usd = $null; max_tokens = $null; max_minutes = $null }
-    self_metered = @{ xai = @{ five_h_usd = 5.0; week_usd = 25.0 } }
+    self_metered = @{}
     models       = @{ finder = $null; refute = $null; thinking = $null }
     coderabbit   = @{ per_hour = 3 }
     cursor       = @{ applies_to = @() }
     allocation   = @{}
     role_takeover = $false
+    chooser      = @()
 }
 
 function Get-KitHome {
@@ -61,6 +62,8 @@ function Get-Budget {
     foreach ($k in 'five_h_pause', 'week_stop') {
         if ($b[$k] -le 0 -or $b[$k] -gt 1) { throw "budget $k must be in (0, 1], got $($b[$k])" }
     }
+    $b.chooser = @($b.chooser | Where-Object { $_ })
+    if (@($b.chooser | Where-Object { $_ -isnot [string] }).Count) { throw 'budget chooser must be a list of strings: the command and its arguments' }
     foreach ($p in @($b.allocation.Keys)) {
         $rule = $b.allocation[$p]
         if ($rule -isnot [hashtable] -or (-not $rule.week_points -and -not $rule.usd)) { throw "budget allocation.$p needs week_points or usd" }
